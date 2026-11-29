@@ -20,7 +20,7 @@ public class Pago {
     private OffsetDateTime expiraEn;
     private OffsetDateTime fechaPago;
     private OffsetDateTime actualizadoEn;
-
+    private String ambiente;
     public Pago() {
     }
 
@@ -126,6 +126,14 @@ public class Pago {
 
     public void setFechaPago(OffsetDateTime fechaPago) {
         this.fechaPago = fechaPago;
+    }
+
+    public String getAmbiente() {
+        return ambiente;
+    }
+
+    public void setAmbiente(String ambiente) {
+        this.ambiente = ambiente;
     }
 
     public OffsetDateTime getActualizadoEn() {
