@@ -2,6 +2,7 @@ package servicio;
 
 import Modelo.Pago;
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
@@ -12,6 +13,8 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.LinkedHashSet;
+import java.util.Set;
 
 public class MercadoPagoService {
 
@@ -87,26 +90,30 @@ public class MercadoPagoService {
         // CONFIGURACIÓN DEL CHECKOUT
         JsonObject config = new JsonObject();
 
-        // EXCLUIR DINERO EN CUENTA
-        JsonObject paymentMethod = new JsonObject();
+        // Por defecto se ofrecen todos los medios habilitados por Mercado Pago.
+        // La exclusión de saldo es opcional y se activa expresamente.
+        String excluirSaldo = System.getenv("MP_EXCLUIR_SALDO");
+        if (excluirSaldo != null) {
+            excluirSaldo = excluirSaldo.trim();
+        }
 
-        JsonArray tiposExcluidos = new JsonArray();
-
-        tiposExcluidos.add("account_money");
-
-        paymentMethod.add(
-                "not_allowed_types",
-                tiposExcluidos
-        );
-
-        config.add("payment_method", paymentMethod);
+        if ("true".equalsIgnoreCase(excluirSaldo)) {
+            JsonObject paymentMethod = new JsonObject();
+            JsonArray mediosExcluidos = new JsonArray();
+            mediosExcluidos.add("account_money");
+            paymentMethod.add("not_allowed_ids", mediosExcluidos);
+            config.add("payment_method", paymentMethod);
+        } else if (excluirSaldo != null && !excluirSaldo.isBlank()
+                && !"false".equalsIgnoreCase(excluirSaldo)) {
+            throw new IllegalStateException("MP_EXCLUIR_SALDO debe ser true o false");
+        }
 
         // URL DE RETORNO
         String baseUrl = System.getenv("MP_BASE_URL");
 
         if (baseUrl != null && !baseUrl.isBlank()) {
 
-            baseUrl = baseUrl.replaceAll("/+$", "");
+            baseUrl = baseUrl.trim().replaceAll("/+$", "");
 
             String retorno = baseUrl
                     + "/ResultadoPago?pago="
@@ -122,7 +129,9 @@ public class MercadoPagoService {
             config.add("online", online);
         }
 
-        orden.add("config", config);
+        if (config.size() > 0) {
+            orden.add("config", config);
+        }
 
         // ENVIAR SOLICITUD A MERCADO PAGO
         HttpRequest request = HttpRequest.newBuilder()
@@ -130,7 +139,7 @@ public class MercadoPagoService {
                 .uri(URI.create(API_URL))
                 .timeout(Duration.ofSeconds(20))
 
-                .header("Authorization", "Bearer " + TOKEN)
+                .header("Authorization", "Bearer " + TOKEN.trim())
                 .header("Content-Type", "application/json")
                 .header("Accept", "application/json")
 
@@ -153,10 +162,7 @@ public class MercadoPagoService {
 
         if (respuesta.statusCode() != 201) {
 
-            throw new IllegalStateException(
-                    "Error al crear orden. HTTP: "
-                    + respuesta.statusCode()
-            );
+            throw errorMercadoPago("crear orden", respuesta);
         }
 
         return JsonParser.parseString(
@@ -182,7 +188,7 @@ public class MercadoPagoService {
                 .uri(URI.create(API_URL + "/" + mpOrderId))
                 .timeout(Duration.ofSeconds(15))
 
-                .header("Authorization", "Bearer " + TOKEN)
+                .header("Authorization", "Bearer " + TOKEN.trim())
                 .header("Accept", "application/json")
 
                 .GET()
@@ -196,10 +202,7 @@ public class MercadoPagoService {
 
         if (respuesta.statusCode() != 200) {
 
-            throw new IllegalStateException(
-                    "Error al consultar orden. HTTP: "
-                    + respuesta.statusCode()
-            );
+            throw errorMercadoPago("consultar orden", respuesta);
         }
 
         return JsonParser.parseString(
@@ -207,11 +210,67 @@ public class MercadoPagoService {
         ).getAsJsonObject();
     }
 
+    // Registrar solo códigos y nombres conocidos de campos; no el cuerpo,
+    // credenciales, correo, URL de checkout ni información del comprador.
+    private IllegalStateException errorMercadoPago(
+            String operacion, HttpResponse<String> respuesta) {
+        Set<String> codigos = new LinkedHashSet<>();
+        String cuerpo = respuesta.body() == null ? "" : respuesta.body();
+
+        try {
+            JsonElement json = JsonParser.parseString(cuerpo);
+            if (json.isJsonObject()) {
+                JsonObject error = json.getAsJsonObject();
+                agregarCodigo(codigos, error.get("error"));
+                agregarCodigo(codigos, error.get("code"));
+                for (String campo : new String[]{"errors", "cause"}) {
+                    if (error.has(campo) && error.get(campo).isJsonArray()) {
+                        for (JsonElement elemento : error.getAsJsonArray(campo)) {
+                            if (elemento.isJsonObject()) {
+                                agregarCodigo(codigos, elemento.getAsJsonObject().get("code"));
+                                agregarCodigo(codigos, elemento.getAsJsonObject().get("error"));
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (RuntimeException ignored) {
+            // Una respuesta no JSON también debe conservar el estado HTTP.
+        }
+
+        Set<String> campos = new LinkedHashSet<>();
+        for (String campo : new String[]{"not_allowed_ids", "not_allowed_types",
+                "account_money", "payment_method", "external_reference",
+                "total_amount", "payer", "success_url", "idempotency"}) {
+            if (cuerpo.contains(campo)) {
+                campos.add(campo);
+            }
+        }
+
+        IllegalStateException error = new IllegalStateException(
+                "Mercado Pago: " + operacion + " HTTP " + respuesta.statusCode()
+                + "; codigos=" + codigos + "; campos=" + campos);
+        System.err.println(error.getMessage());
+        return error;
+    }
+
+    private void agregarCodigo(Set<String> codigos, JsonElement valor) {
+        if (valor == null || !valor.isJsonPrimitive()) {
+            return;
+        }
+        String codigo = valor.getAsString();
+        if (codigo.matches("[a-zA-Z0-9_.-]{1,80}")
+                && !codigo.startsWith("APP_USR") && !codigo.startsWith("TEST-")) {
+            codigos.add(codigo);
+        }
+    }
+
     // VALIDAR ACCESS TOKEN
     private void validarToken() {
 
         if (TOKEN == null || TOKEN.isBlank()) {
 
+            System.err.println("Mercado Pago: falta configurar MP_ACCESS_TOKEN");
             throw new IllegalStateException(
                     "Falta configurar MP_ACCESS_TOKEN");
         }
