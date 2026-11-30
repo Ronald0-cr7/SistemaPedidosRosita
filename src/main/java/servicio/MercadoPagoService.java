@@ -46,6 +46,7 @@ public class MercadoPagoService {
         }
 
         if (!"PEN".equals(pago.getMoneda())) {
+
             throw new IllegalArgumentException("Moneda inválida");
         }
 
@@ -73,39 +74,56 @@ public class MercadoPagoService {
 
         orden.add("items", items);
 
-        // DATOS DEL CLIENTE
+        // DATOS DEL COMPRADOR
         if (correo != null && !correo.isBlank()) {
 
             JsonObject comprador = new JsonObject();
 
-            comprador.addProperty("email", correo);
+            comprador.addProperty("email", correo.trim());
 
             orden.add("payer", comprador);
         }
-String baseUrl = System.getenv("MP_BASE_URL");
 
-if (baseUrl != null && !baseUrl.isBlank()) {
+        // CONFIGURACIÓN DEL CHECKOUT
+        JsonObject config = new JsonObject();
 
-    baseUrl = baseUrl.replaceAll("/+$", "");
+        // EXCLUIR DINERO EN CUENTA
+        JsonObject paymentMethod = new JsonObject();
 
-    String retorno = baseUrl
-            + "/ResultadoPago?pago="
-            + pago.getId();
+        JsonArray tiposExcluidos = new JsonArray();
 
-    JsonObject online = new JsonObject();
+        tiposExcluidos.add("account_money");
 
-    online.addProperty("success_url", retorno);
-    online.addProperty("failure_url", retorno);
-    online.addProperty("pending_url", retorno);
-    online.addProperty("auto_return", "all");
+        paymentMethod.add(
+                "not_allowed_types",
+                tiposExcluidos
+        );
 
-    JsonObject config = new JsonObject();
+        config.add("payment_method", paymentMethod);
 
-    config.add("online", online);
+        // URL DE RETORNO
+        String baseUrl = System.getenv("MP_BASE_URL");
 
-    orden.add("config", config);
-}
-        
+        if (baseUrl != null && !baseUrl.isBlank()) {
+
+            baseUrl = baseUrl.replaceAll("/+$", "");
+
+            String retorno = baseUrl
+                    + "/ResultadoPago?pago="
+                    + pago.getId();
+
+            JsonObject online = new JsonObject();
+
+            online.addProperty("success_url", retorno);
+            online.addProperty("failure_url", retorno);
+            online.addProperty("pending_url", retorno);
+            online.addProperty("auto_return", "all");
+
+            config.add("online", online);
+        }
+
+        orden.add("config", config);
+
         // ENVIAR SOLICITUD A MERCADO PAGO
         HttpRequest request = HttpRequest.newBuilder()
 
