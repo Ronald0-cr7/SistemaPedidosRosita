@@ -5,6 +5,7 @@ import Modelo.PagoDAO;
 import servicio.MercadoPagoService;
 
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 
 import jakarta.servlet.annotation.WebServlet;
 import jakarta.servlet.http.HttpServlet;
@@ -36,6 +37,8 @@ public class SVWebhookPago extends HttpServlet {
 
         try {
 
+            log("MP WEBHOOK: Notificación recibida");
+
             // OBTENER DATOS DE LA NOTIFICACIÓN
             String mpOrderId =
                     request.getParameter("data.id");
@@ -55,13 +58,21 @@ public class SVWebhookPago extends HttpServlet {
             // VALIDAR CONFIGURACIÓN
             if (secreto == null || secreto.isBlank()) {
 
+                log("MP WEBHOOK: Falta configurar MP_WEBHOOK_SECRET");
+
                 response.sendError(503);
                 return;
             }
 
+            // VALIDAR DATOS OBLIGATORIOS
             if (mpOrderId == null
                     || firma == null
                     || requestId == null) {
+
+                log("MP WEBHOOK: Datos incompletos"
+                        + " | ID presente: " + (mpOrderId != null)
+                        + " | Firma presente: " + (firma != null)
+                        + " | Request ID presente: " + (requestId != null));
 
                 response.sendError(400);
                 return;
@@ -74,12 +85,28 @@ public class SVWebhookPago extends HttpServlet {
                     mpOrderId,
                     secreto)) {
 
+                log("MP WEBHOOK: Firma inválida");
+
                 response.sendError(401);
                 return;
             }
 
+            log("MP WEBHOOK: Firma validada correctamente");
+
+            // OBTENER TIPO DE EVENTO DESDE JSON SI ES NECESARIO
+            if (tipo == null) {
+
+                JsonObject cuerpo = JsonParser
+                        .parseReader(request.getReader())
+                        .getAsJsonObject();
+
+                tipo = obtenerTexto(cuerpo, "type");
+            }
+
             // PROCESAR SOLAMENTE ÓRDENES
             if (!"order".equals(tipo)) {
+
+                log("MP WEBHOOK: Evento no procesado");
 
                 response.setStatus(200);
                 return;
@@ -94,23 +121,27 @@ public class SVWebhookPago extends HttpServlet {
             JsonObject orden =
                     servicio.consultarOrden(mpOrderId);
 
+            log("MP WEBHOOK: Orden consultada correctamente");
+
             // OBTENER REFERENCIA INTERNA
-            if (!orden.has("external_reference")
-                    || orden.get("external_reference").isJsonNull()) {
+            String referencia =
+                    obtenerTexto(orden, "external_reference");
+
+            if (referencia == null) {
+
+                log("MP WEBHOOK: Orden sin referencia interna");
 
                 response.setStatus(200);
                 return;
             }
-
-            String referencia =
-                    orden.get("external_reference")
-                            .getAsString();
 
             try {
 
                 UUID.fromString(referencia);
 
             } catch (IllegalArgumentException e) {
+
+                log("MP WEBHOOK: Referencia interna inválida");
 
                 response.setStatus(200);
                 return;
@@ -122,22 +153,26 @@ public class SVWebhookPago extends HttpServlet {
 
             if (pago == null) {
 
+                log("MP WEBHOOK: Pago no encontrado");
+
                 response.setStatus(200);
                 return;
             }
 
             if (pago.getMpOrderId() == null) {
 
-                // Esperar que termine la creación de la orden
+                log("MP WEBHOOK: Orden todavía no registrada");
+
                 response.sendError(503);
                 return;
             }
 
             // VALIDAR IDENTIFICADORES
             if (!mpOrderId.equals(pago.getMpOrderId())
-
                     || !mpOrderId.equals(
-                    orden.get("id").getAsString())) {
+                    obtenerTexto(orden, "id"))) {
+
+                log("MP WEBHOOK: Identificadores no coinciden");
 
                 response.sendError(409);
                 return;
@@ -145,24 +180,37 @@ public class SVWebhookPago extends HttpServlet {
 
             // VALIDAR MONEDA E IMPORTE
             if (!"PEN".equals(pago.getMoneda())
-
                     || !"PEN".equals(
-                    orden.get("currency").getAsString())
-
+                    obtenerTexto(orden, "currency"))
+                    || !orden.has("total_amount")
+                    || orden.get("total_amount").isJsonNull()
                     || pago.getMonto().compareTo(
                     orden.get("total_amount")
                             .getAsBigDecimal()) != 0) {
+
+                log("MP WEBHOOK: Moneda o importe inválido");
 
                 response.sendError(409);
                 return;
             }
 
-            // OBTENER ESTADO DE MERCADO PAGO
+            // OBTENER ESTADOS DE MERCADO PAGO
             String mpStatus =
-                    orden.get("status").getAsString();
+                    obtenerTexto(orden, "status");
 
             String mpStatusDetail =
-                    orden.get("status_detail").getAsString();
+                    obtenerTexto(orden, "status_detail");
+
+            if (mpStatus == null) {
+
+                log("MP WEBHOOK: Orden sin estado");
+
+                response.sendError(503);
+                return;
+            }
+
+            log("MP WEBHOOK: Estado=" + mpStatus
+                    + " | Detalle=" + mpStatusDetail);
 
             String estado;
 
@@ -172,9 +220,11 @@ public class SVWebhookPago extends HttpServlet {
                 case "processed":
 
                     boolean montoCompleto =
-                            pago.getMonto().compareTo(
-                            orden.get("total_paid_amount")
-                                    .getAsBigDecimal()) == 0;
+                            orden.has("total_paid_amount")
+                            && !orden.get("total_paid_amount").isJsonNull()
+                            && pago.getMonto().compareTo(
+                                    orden.get("total_paid_amount")
+                                            .getAsBigDecimal()) == 0;
 
                     estado = "accredited".equals(mpStatusDetail)
                             && montoCompleto
@@ -206,36 +256,64 @@ public class SVWebhookPago extends HttpServlet {
 
                 default:
 
+                    log("MP WEBHOOK: Estado no contemplado");
+
                     response.sendError(503);
                     return;
             }
 
             // OBTENER FECHA DE ACTUALIZACIÓN
+            String fechaActualizacion =
+                    obtenerTexto(orden, "last_updated_date");
+
+            if (fechaActualizacion == null) {
+
+                log("MP WEBHOOK: Orden sin fecha de actualización");
+
+                response.sendError(503);
+                return;
+            }
+
             OffsetDateTime actualizadoMP =
-                    OffsetDateTime.parse(
-                            orden.get("last_updated_date")
-                                    .getAsString()
-                    );
+                    OffsetDateTime.parse(fechaActualizacion);
 
             // ACTUALIZAR ESTADO EN SUPABASE
-            pagoDAO.actualizarEstadoVerificado(
-                    pago.getId(),
-                    mpOrderId,
-                    estado,
-                    mpStatus,
-                    mpStatusDetail,
-                    actualizadoMP
-            );
+            boolean actualizado =
+                    pagoDAO.actualizarEstadoVerificado(
+                            pago.getId(),
+                            mpOrderId,
+                            estado,
+                            mpStatus,
+                            mpStatusDetail,
+                            actualizadoMP
+                    );
 
-            // CONFIRMAR RECEPCIÓN DEL WEBHOOK
+            log("MP WEBHOOK: Estado local=" + estado
+                    + " | Registro actualizado=" + actualizado);
+
+            // CONFIRMAR RECEPCIÓN
             response.setStatus(200);
 
         } catch (Exception e) {
 
-            log("Error al procesar notificación de pago", e);
+            log("MP WEBHOOK: Error al procesar notificación", e);
 
             response.sendError(503);
         }
+    }
+
+    // OBTENER CAMPOS JSON DE FORMA SEGURA
+    private String obtenerTexto(
+            JsonObject objeto, String campo) {
+
+        if (!objeto.has(campo)
+                || objeto.get(campo).isJsonNull()
+                || !objeto.get(campo).isJsonPrimitive()) {
+
+            return null;
+        }
+
+        return objeto.get(campo).getAsString();
     }
 
     // VALIDAR FIRMA DE MERCADO PAGO
