@@ -5,7 +5,10 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
-
+import Modelo.Pedido;
+import Modelo.PedidoDAO;
+import Modelo.PedidoDetalle;
+import java.util.List;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.net.URI;
@@ -66,16 +69,77 @@ public class MercadoPagoService {
         orden.addProperty("description", "Pedido Minimarket Rosita");
 
         // PRODUCTO
-        JsonObject producto = new JsonObject();
+       // PRODUCTOS REALES DEL PEDIDO
+PedidoDAO pedidoDAO = new PedidoDAO();
 
-        producto.addProperty("title", "Pedido Minimarket Rosita");
-        producto.addProperty("quantity", 1);
-        producto.addProperty("unit_price", monto.toPlainString());
+Pedido pedido = pedidoDAO.buscar(pago.getPedidoId());
 
-        JsonArray items = new JsonArray();
-        items.add(producto);
+if (pedido == null) {
+    throw new IllegalStateException("Pedido no encontrado");
+}
 
-        orden.add("items", items);
+List<PedidoDetalle> detalles =
+        pedidoDAO.listarDetalles(pago.getPedidoId());
+
+if (detalles == null || detalles.isEmpty()) {
+    throw new IllegalStateException("Pedido sin productos");
+}
+
+JsonArray items = new JsonArray();
+BigDecimal totalItems = BigDecimal.ZERO;
+
+for (PedidoDetalle detalle : detalles) {
+
+    BigDecimal precio = BigDecimal
+            .valueOf(detalle.getPrecioUnitario())
+            .setScale(2, RoundingMode.UNNECESSARY);
+
+    JsonObject producto = new JsonObject();
+
+    producto.addProperty("title",
+            detalle.getNombreProducto());
+
+    producto.addProperty("quantity",
+            detalle.getCantidad());
+
+    producto.addProperty("unit_price",
+            precio.toPlainString());
+
+    items.add(producto);
+
+    totalItems = totalItems.add(
+            precio.multiply(
+                    BigDecimal.valueOf(
+                            detalle.getCantidad())));
+}
+
+// COSTO DE DELIVERY
+BigDecimal delivery = BigDecimal
+        .valueOf(pedido.getCostoDelibery())
+        .setScale(2, RoundingMode.UNNECESSARY);
+
+if (delivery.signum() > 0) {
+
+    JsonObject envio = new JsonObject();
+
+    envio.addProperty("title", "Delivery");
+    envio.addProperty("quantity", 1);
+    envio.addProperty("unit_price",
+            delivery.toPlainString());
+
+    items.add(envio);
+
+    totalItems = totalItems.add(delivery);
+}
+
+// VALIDAR IMPORTE TOTAL
+if (totalItems.compareTo(monto) != 0) {
+
+    throw new IllegalStateException(
+            "El total del pedido no coincide con el pago");
+}
+
+orden.add("items", items);
 
         // DATOS DEL COMPRADOR
         if (correo != null && !correo.isBlank()) {
@@ -89,7 +153,10 @@ public class MercadoPagoService {
 
         // CONFIGURACIÓN DEL CHECKOUT
         JsonObject config = new JsonObject();
-
+config.addProperty(
+        "statement_descriptor",
+        "MINIMARKETROS"
+);
         // Por defecto se ofrecen todos los medios habilitados por Mercado Pago.
         // La exclusión de saldo es opcional y se activa expresamente.
         String excluirSaldo = System.getenv("MP_EXCLUIR_SALDO");

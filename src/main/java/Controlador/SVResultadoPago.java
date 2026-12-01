@@ -114,7 +114,10 @@ public class SVResultadoPago extends HttpServlet {
                         orden.get("status").getAsString();
 
                 String detalle =
-                        orden.get("status_detail").getAsString();
+        orden.has("status_detail")
+        && !orden.get("status_detail").isJsonNull()
+        ? orden.get("status_detail").getAsString()
+        : null;
 
                 if ("processed".equals(status)
                         && "accredited".equals(detalle)
